@@ -30,6 +30,19 @@
           </div>
         </header>
 
+        <section class="flex flex-wrap items-center gap-3 rounded-xl bg-teal-50 p-4 text-teal-900" aria-label="Total session time">
+          <UiIcon icon="history" size-class="h-6 w-6 shrink-0" />
+          <div>
+            <p class="text-sm font-semibold">Total session time</p>
+            <p class="font-mono text-lg tabular-nums" role="timer" aria-live="off">
+              {{ sessionDurations[item.id]?.label ?? 'Not recorded' }}
+            </p>
+            <p v-if="sessionDurations[item.id]?.error" role="alert" class="mt-1 text-sm">
+              {{ sessionDurations[item.id]?.error }}
+            </p>
+          </div>
+        </section>
+
         <section class="rounded-xl border border-slate-200 p-4">
           <h3 class="font-semibold text-slate-900">Initial assessment responses</h3>
           <dl class="mt-3 grid gap-3 sm:grid-cols-2">
@@ -116,17 +129,49 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { getErrorMessage } from '@/services/errorMessage'
+import {
+  formatElapsedSessionTime,
+  getElapsedSessionSeconds,
+  getRecommendationSessionState
+} from '@/services/recommendationSession'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { assessmentQuestions, getAnswerLabel } from '@/types'
 import type { AssessmentResult, ExerciseOutcomeStatus } from '@/types'
+import UiIcon from '@/components/UiIcon.vue'
 
 const store = useAppStore()
+const auth = useAuthStore()
 const deletingAssessmentId = ref<string | null>(null)
 const deleteError = ref('')
 const deleteNotice = ref('')
+const now = ref(new Date())
 const standaloneSessions = computed(() => store.sessions.filter(session => session.assessmentId === 'standalone'))
+const sessionDurations = computed<Record<string, { label: string; error: string | null }>>(() => {
+  const durations: Record<string, { label: string; error: string | null }> = {}
+  for (const item of store.assessments) {
+    try {
+      const patientId = auth.profile?.id
+      const state = patientId ? getRecommendationSessionState(patientId, item.id) : null
+      durations[item.id] = {
+        label: state
+          ? formatElapsedSessionTime(getElapsedSessionSeconds(state, now.value))
+          : 'Not recorded',
+        error: null
+      }
+    } catch (error) {
+      durations[item.id] = {
+        label: 'Unavailable',
+        error: getErrorMessage(error, 'Saved session time could not be loaded.')
+      }
+    }
+  }
+  return durations
+})
+
+let clockInterval: ReturnType<typeof setInterval> | null = null
 
 function formatDate(value: string | null | undefined) {
   if (!value) return 'Date unavailable'
@@ -157,4 +202,14 @@ async function deleteHistoryRecord(item: AssessmentResult) {
     deletingAssessmentId.value = null
   }
 }
+
+onMounted(() => {
+  clockInterval = setInterval(() => {
+    now.value = new Date()
+  }, 1000)
+})
+
+onUnmounted(() => {
+  if (clockInterval !== null) clearInterval(clockInterval)
+})
 </script>

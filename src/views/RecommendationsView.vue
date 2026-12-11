@@ -33,7 +33,7 @@
             <p class="mt-1 text-2xl font-bold text-slate-900">{{ progressPercent }}% complete</p>
           </div>
           <div class="text-right">
-            <p class="text-sm font-semibold text-slate-800">Elapsed time</p>
+            <p class="text-sm font-semibold text-slate-800">Total session time</p>
             <p class="mt-1 font-mono text-lg tabular-nums text-slate-700" role="timer" aria-live="off">{{ elapsedTime }}</p>
           </div>
         </div>
@@ -82,7 +82,7 @@
         <p class="text-sm leading-6 text-slate-600">
           Completed: {{ sessionProgress.completed }} · Skipped: {{ sessionProgress.skipped }} · Remaining: {{ sessionProgress.remaining }}
         </p>
-        <p class="text-sm text-slate-600">Elapsed time: {{ elapsedTime }}</p>
+        <p class="text-sm text-slate-600">Total session time: {{ elapsedTime }}</p>
         <p v-if="sessionProgress.skipped" class="text-sm leading-6 text-slate-700">
           Skipped exercises are not counted as completed. Your completion percentage reflects exercise outcomes only; it is not a measure of physical recovery or clinical improvement.
         </p>
@@ -106,6 +106,37 @@
           <h2 class="text-2xl font-bold">{{ currentRecommendation.exercise.name }}</h2>
           <p class="mt-1 text-sm text-slate-600">{{ currentRecommendation.exercise.targetArea }}</p>
         </div>
+
+        <section class="rounded-xl border border-blue-100 bg-blue-50 p-4" aria-label="Exercise timer controls">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p class="text-sm font-semibold text-slate-800">Exercise elapsed time</p>
+              <p class="mt-1 font-mono text-2xl tabular-nums text-slate-900" role="timer" aria-live="off">
+                {{ exerciseElapsedTime }}
+              </p>
+            </div>
+            <span
+              class="rounded-full px-3 py-1 text-sm font-semibold"
+              :class="exerciseTimerRunning ? 'bg-teal-100 text-teal-900' : 'bg-white text-slate-700'"
+            >
+              {{ exerciseTimerStatus }}
+            </span>
+          </div>
+          <div class="mt-4 grid grid-cols-3 gap-2">
+            <button class="btn-primary inline-flex items-center justify-center" :disabled="exerciseTimerRunning || exerciseTimerEnded || savingOutcome" @click="startExerciseTimer">
+              <UiIcon icon="play" size-class="mr-2 h-4 w-4" />
+              Start
+            </button>
+            <button class="btn-secondary inline-flex items-center justify-center" :disabled="!exerciseTimerRunning || savingOutcome" @click="pauseExerciseTimer">
+              <UiIcon icon="pause" size-class="mr-2 h-4 w-4" />
+              Pause
+            </button>
+            <button class="btn-secondary inline-flex items-center justify-center" :disabled="!exerciseTimerState || exerciseTimerEnded || savingOutcome" @click="endExerciseTimer">
+              <UiIcon icon="stop" size-class="mr-2 h-4 w-4" />
+              End
+            </button>
+          </div>
+        </section>
 
         <ExerciseMedia
           :exercise-name="currentRecommendation.exercise.name"
@@ -215,15 +246,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { evaluateAssessment } from '@/services/rulesEngine'
 import {
+  endRecommendationExerciseTimer,
   formatElapsedSessionTime,
+  getElapsedRecommendationExerciseSeconds,
   getElapsedSessionSeconds,
   getOutstandingRecommendations,
+  getRecommendationExerciseTimerState,
   getRecommendationSessionProgress,
   getRecommendationSessionState,
+  pauseRecommendationExerciseTimer,
+  startRecommendationExerciseTimer,
   startRecommendationSession,
   updateRecommendationSessionState
 } from '@/services/recommendationSession'
@@ -232,6 +268,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useExerciseStore } from '@/stores/exercises'
 import { getAnswerLabel } from '@/types'
 import type { ExerciseFeedback, ExerciseOutcomeStatus, ExerciseSession } from '@/types'
+import type { RecommendationExerciseTimerState } from '@/services/recommendationSession'
 import { getErrorMessage } from '@/services/errorMessage'
 import ExerciseFeedbackForm from '@/components/ExerciseFeedbackForm.vue'
 import ExerciseMedia from '@/components/ExerciseMedia.vue'
@@ -251,6 +288,8 @@ const pendingFeedbackSession = ref<ExerciseSession | null>(null)
 const feedbackSafetyReminder = ref<ExerciseFeedback | null>(null)
 const sessionState = ref<ReturnType<typeof getRecommendationSessionState>>(null)
 const elapsedSeconds = ref(0)
+const exerciseTimerState = ref<RecommendationExerciseTimerState | null>(null)
+const exerciseElapsedSeconds = ref(0)
 let timerInterval: ReturnType<typeof setInterval> | null = null
 const assessment = computed(() => store.assessments.find(item => item.id === route.params.id) ?? (!route.params.id ? store.latestAssessment : null))
 const evaluation = computed(() => evaluateAssessment(assessment.value?.input, exerciseStore.catalogue))
@@ -273,6 +312,14 @@ const progressPercent = computed(() => sessionProgress.value.percentage)
 const elapsedTime = computed(() => sessionState.value
   ? formatElapsedSessionTime(elapsedSeconds.value)
   : '--:--')
+const exerciseElapsedTime = computed(() => formatElapsedSessionTime(exerciseElapsedSeconds.value))
+const exerciseTimerRunning = computed(() => exerciseTimerState.value?.runningSince != null)
+const exerciseTimerEnded = computed(() => exerciseTimerState.value?.endedAt != null)
+const exerciseTimerStatus = computed(() => {
+  if (exerciseTimerEnded.value) return 'Ended'
+  if (exerciseTimerRunning.value) return 'Running'
+  return exerciseTimerState.value ? 'Paused' : 'Not started'
+})
 const sessionFinished = computed(() => !pendingFeedbackSession.value && (
   sessionProgress.value.total > 0 &&
   (sessionProgress.value.remaining === 0 || sessionState.value?.endedAt != null)
@@ -295,6 +342,9 @@ function formatDate(value: string) { return new Date(value).toLocaleDateString()
 
 function updateElapsedTime() {
   if (sessionState.value) elapsedSeconds.value = getElapsedSessionSeconds(sessionState.value)
+  if (exerciseTimerState.value) {
+    exerciseElapsedSeconds.value = getElapsedRecommendationExerciseSeconds(exerciseTimerState.value)
+  }
 }
 
 function clearTimerInterval() {
@@ -310,6 +360,86 @@ function updateTimerState(update: { endedAt?: string | null; pendingFeedbackSess
   if (!currentAssessment || !patientId || !sessionState.value) return
   sessionState.value = updateRecommendationSessionState(patientId, currentAssessment.id, update)
   updateElapsedTime()
+}
+
+function loadCurrentExerciseTimer() {
+  const selected = currentRecommendation.value
+  const currentAssessment = assessment.value
+  const patientId = auth.profile?.id
+  if (!selected || !currentAssessment || !patientId) {
+    exerciseTimerState.value = null
+    exerciseElapsedSeconds.value = 0
+    return
+  }
+  exerciseTimerState.value = getRecommendationExerciseTimerState(
+    patientId,
+    currentAssessment.id,
+    selected.exercise.id
+  )
+  exerciseElapsedSeconds.value = exerciseTimerState.value
+    ? getElapsedRecommendationExerciseSeconds(exerciseTimerState.value)
+    : 0
+}
+
+function updateCurrentExerciseTimer(
+  action: 'start' | 'pause' | 'end'
+) {
+  const selected = currentRecommendation.value
+  const currentAssessment = assessment.value
+  const patientId = auth.profile?.id
+  if (!selected || !currentAssessment || !patientId) return
+
+  if (action === 'start') {
+    exerciseTimerState.value = startRecommendationExerciseTimer(
+      patientId,
+      currentAssessment.id,
+      selected.exercise.id
+    )
+  } else if (action === 'pause') {
+    exerciseTimerState.value = pauseRecommendationExerciseTimer(
+      patientId,
+      currentAssessment.id,
+      selected.exercise.id
+    )
+  } else {
+    exerciseTimerState.value = endRecommendationExerciseTimer(
+      patientId,
+      currentAssessment.id,
+      selected.exercise.id
+    )
+  }
+  updateElapsedTime()
+}
+
+function startExerciseTimer() {
+  try {
+    updateCurrentExerciseTimer('start')
+  } catch (error) {
+    actionError.value = getErrorMessage(error, 'The exercise timer could not be started.')
+  }
+}
+
+function pauseExerciseTimer() {
+  try {
+    updateCurrentExerciseTimer('pause')
+  } catch (error) {
+    actionError.value = getErrorMessage(error, 'The exercise timer could not be paused.')
+  }
+}
+
+function endExerciseTimer() {
+  try {
+    updateCurrentExerciseTimer('end')
+  } catch (error) {
+    actionError.value = getErrorMessage(error, 'The exercise timer could not be ended.')
+  }
+}
+
+function endTimerForExercise(exerciseId: number) {
+  const currentAssessment = assessment.value
+  const patientId = auth.profile?.id
+  if (!currentAssessment || !patientId) return
+  endRecommendationExerciseTimer(patientId, currentAssessment.id, exerciseId)
 }
 
 function endSessionIfFinished() {
@@ -358,6 +488,7 @@ async function loadPageData() {
         }
       }
       updateElapsedTime()
+      loadCurrentExerciseTimer()
       if (sessionState.value && !sessionState.value.endedAt) {
         timerInterval = setInterval(updateElapsedTime, 1000)
       }
@@ -395,6 +526,12 @@ async function recordOutcome(outcomeStatus: ExerciseOutcomeStatus) {
       exerciseId: selected.exercise.id,
       outcomeStatus
     })
+    try {
+      endTimerForExercise(selected.exercise.id)
+    } catch (error) {
+      actionError.value = getErrorMessage(error, 'The exercise was saved, but its timer could not be ended.')
+    }
+    loadCurrentExerciseTimer()
     if (outcomeStatus === 'completed') {
       pendingFeedbackSession.value = savedSession
       try {
@@ -462,12 +599,18 @@ function continueWithoutFeedback(feedback: ExerciseFeedback | '') {
 function endSession() {
   if (savingOutcome.value || savingFeedback.value || !sessionState.value || sessionState.value.endedAt) return
   try {
+    if (currentRecommendation.value) {
+      endTimerForExercise(currentRecommendation.value.exercise.id)
+      loadCurrentExerciseTimer()
+    }
     updateTimerState({ endedAt: new Date().toISOString() })
     clearTimerInterval()
   } catch (error) {
     actionError.value = getErrorMessage(error, 'The exercise session could not be ended.')
   }
 }
+
+watch(currentRecommendation, loadCurrentExerciseTimer)
 
 onMounted(loadPageData)
 onUnmounted(clearTimerInterval)

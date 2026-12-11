@@ -20,11 +20,16 @@ const [
   { exercises: localExercises },
   { calculateAgeFromDateOfBirth, maxProfilePhotoSizeBytes, validateProfilePhoto },
   {
+    endRecommendationExerciseTimer,
     formatElapsedSessionTime,
+    getElapsedRecommendationExerciseSeconds,
     getElapsedSessionSeconds,
     getOutstandingRecommendations,
+    getRecommendationExerciseTimerState,
     getRecommendationSessionProgress,
     getRecommendationSessionState,
+    pauseRecommendationExerciseTimer,
+    startRecommendationExerciseTimer,
     startRecommendationSession,
     updateRecommendationSessionState
   },
@@ -754,6 +759,30 @@ test('session timer and pending feedback state survive reloads and stop at the r
     startRecommendationSession('patient-a', 'assessment-a', new Date('2026-12-12T00:00:00.000Z'), storage).startedAt,
     startedAt.toISOString()
   )
+})
+
+test('exercise timers persist independently through pause, resume, and end', () => {
+  const values = new Map()
+  const storage = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value)
+  }
+  const at = seconds => new Date(Date.parse('2026-12-11T00:00:00.000Z') + seconds * 1000)
+  const started = startRecommendationExerciseTimer('patient-a', 'assessment-a', 7, at(0), storage)
+
+  assert.equal(getElapsedRecommendationExerciseSeconds(started, at(25)), 25)
+  const paused = pauseRecommendationExerciseTimer('patient-a', 'assessment-a', 7, at(30), storage)
+  assert.equal(paused.elapsedSeconds, 30)
+  assert.equal(paused.runningSince, null)
+  assert.equal(getElapsedRecommendationExerciseSeconds(paused, at(90)), 30)
+  assert.equal(getRecommendationExerciseTimerState('patient-a', 'assessment-a', 7, storage).elapsedSeconds, 30)
+  assert.equal(getRecommendationExerciseTimerState('patient-a', 'assessment-a', 8, storage), null)
+
+  const resumed = startRecommendationExerciseTimer('patient-a', 'assessment-a', 7, at(120), storage)
+  const ended = endRecommendationExerciseTimer('patient-a', 'assessment-a', 7, at(165), storage)
+  assert.equal(getElapsedRecommendationExerciseSeconds(ended, at(300)), 75)
+  assert.equal(startRecommendationExerciseTimer('patient-a', 'assessment-a', 7, at(240), storage).endedAt, ended.endedAt)
+  assert.equal(formatElapsedSessionTime(getElapsedRecommendationExerciseSeconds(resumed, at(165))), '01:15')
 })
 
 test('YouTube demos are assigned to every database exercise without replacing existing videos', () => {
