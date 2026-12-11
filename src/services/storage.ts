@@ -229,27 +229,36 @@ export const storage = {
     ): PatientProfileUpdate[Key] | UserProfile[Key] => (
       Object.prototype.hasOwnProperty.call(patient, key) ? patient[key] : existing
     )
-    const { data, error } = await client
-      .from('patients')
-      .upsert({
-        user_id: user.userId,
-        full_name: patient.fullName.trim(),
-        age,
-        sex: patient.sex,
-        date_of_birth: dateOfBirth,
-        contact_number: nullableText(getValue('contactNumber', user.contactNumber ?? null)),
-        address: nullableText(getValue('address', user.address ?? null)),
-        date_of_stroke: getValue('dateOfStroke', user.dateOfStroke ?? null) || null,
-        stroke_type: getValue('strokeType', user.strokeType ?? null) || null,
-        affected_side: getValue('affectedSide', user.affectedSide ?? null) || null,
-        medical_conditions: nullableText(getValue('medicalConditions', user.medicalConditions ?? null)),
-        current_medications: nullableText(getValue('currentMedications', user.currentMedications ?? null)),
-        allergies: nullableText(getValue('allergies', user.allergies ?? null)),
-        other_medical_information: nullableText(getValue('otherMedicalInformation', user.otherMedicalInformation ?? null)),
-        profile_photo_path: user.profilePhotoPath ?? null
-      }, { onConflict: 'user_id' })
-      .select(patientProfileFields)
-      .single()
+    const patientValues = {
+      user_id: user.userId,
+      full_name: patient.fullName.trim(),
+      age,
+      sex: patient.sex,
+      date_of_birth: dateOfBirth,
+      contact_number: nullableText(getValue('contactNumber', user.contactNumber ?? null)),
+      address: nullableText(getValue('address', user.address ?? null)),
+      date_of_stroke: getValue('dateOfStroke', user.dateOfStroke ?? null) || null,
+      stroke_type: getValue('strokeType', user.strokeType ?? null) || null,
+      affected_side: getValue('affectedSide', user.affectedSide ?? null) || null,
+      medical_conditions: nullableText(getValue('medicalConditions', user.medicalConditions ?? null)),
+      current_medications: nullableText(getValue('currentMedications', user.currentMedications ?? null)),
+      allergies: nullableText(getValue('allergies', user.allergies ?? null)),
+      other_medical_information: nullableText(getValue('otherMedicalInformation', user.otherMedicalInformation ?? null)),
+      profile_photo_path: user.profilePhotoPath ?? null
+    }
+    const { data, error } = user.id
+      ? await client
+        .from('patients')
+        .update(patientValues)
+        .eq('id', user.id)
+        .eq('user_id', user.userId)
+        .select(patientProfileFields)
+        .single()
+      : await client
+        .from('patients')
+        .insert(patientValues)
+        .select(patientProfileFields)
+        .single()
     if (error) throw error
     return profileFromDatabaseRow(data, user.userId, user.email)
   },

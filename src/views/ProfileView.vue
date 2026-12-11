@@ -174,6 +174,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
+import { getErrorMessage } from '@/services/errorMessage'
 import { calculateAgeFromDateOfBirth, validateProfilePhoto } from '@/services/patientProfile'
 import type { AffectedSide, PatientProfileUpdate, StrokeType } from '@/types/auth'
 
@@ -334,7 +335,7 @@ async function saveProfile() {
     await auth.updatePatientInfo(update)
     saved.value = true
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : 'Your information could not be saved.'
+    error.value = getErrorMessage(reason, 'Your information could not be saved.')
   } finally {
     saving.value = false
   }
