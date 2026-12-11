@@ -6,8 +6,56 @@ create table if not exists public.patients (
   full_name text not null,
   age integer not null check (age between 1 and 120),
   sex text not null check (sex in ('Female', 'Male', 'Prefer not to say')),
+  date_of_birth date,
+  contact_number text,
+  address text,
+  date_of_stroke date,
+  stroke_type text check (stroke_type is null or stroke_type in ('Ischemic', 'Hemorrhagic', 'Unknown')),
+  affected_side text check (affected_side is null or affected_side in ('Left', 'Right', 'Both', 'Unknown')),
+  medical_conditions text,
+  current_medications text,
+  allergies text,
+  other_medical_information text,
+  profile_photo_path text,
   created_at timestamptz not null default now()
 );
+
+alter table public.patients
+  add column if not exists date_of_birth date,
+  add column if not exists contact_number text,
+  add column if not exists address text,
+  add column if not exists date_of_stroke date,
+  add column if not exists stroke_type text,
+  add column if not exists affected_side text,
+  add column if not exists medical_conditions text,
+  add column if not exists current_medications text,
+  add column if not exists allergies text,
+  add column if not exists other_medical_information text,
+  add column if not exists profile_photo_path text;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.patients'::regclass
+      and conname = 'patients_stroke_type_check'
+  ) then
+    alter table public.patients
+      add constraint patients_stroke_type_check
+      check (stroke_type is null or stroke_type in ('Ischemic', 'Hemorrhagic', 'Unknown'));
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.patients'::regclass
+      and conname = 'patients_affected_side_check'
+  ) then
+    alter table public.patients
+      add constraint patients_affected_side_check
+      check (affected_side is null or affected_side in ('Left', 'Right', 'Both', 'Unknown'));
+  end if;
+end
+$$;
 
 create table if not exists public.exercises (
   id integer primary key,
@@ -27,7 +75,9 @@ create table if not exists public.exercises (
   eligibility_requirements jsonb,
   equipment_or_support text,
   assistance_requirements text,
-  literature_reference text
+  literature_reference text,
+  demonstration_image_url text,
+  demonstration_video_url text
 );
 
 create table if not exists public.assessments (
@@ -58,7 +108,9 @@ alter table public.exercises
   add column if not exists assistance_requirements text,
   add column if not exists description text,
   add column if not exists contraindications text,
-  add column if not exists literature_reference text;
+  add column if not exists literature_reference text,
+  add column if not exists demonstration_image_url text,
+  add column if not exists demonstration_video_url text;
 
 alter table public.exercises
   alter column difficulty drop not null,
@@ -164,10 +216,81 @@ create table if not exists public.exercise_sessions (
   assessment_id uuid references public.assessments(id) on delete set null,
   exercise_id integer not null references public.exercises(id),
   exercise_name text not null,
-  completed_at timestamptz not null default now(),
-  feedback text check (feedback is null or feedback in ('Comfortable', 'Slightly difficult', 'Difficult')),
+  completed_at timestamptz,
+  recorded_at timestamptz not null default now(),
+  outcome_status text not null default 'completed'
+    constraint exercise_sessions_outcome_status_check check (outcome_status in ('completed', 'skipped')),
+  constraint exercise_sessions_outcome_completion_check check (
+    (outcome_status = 'completed' and completed_at is not null)
+    or (outcome_status = 'skipped' and completed_at is null)
+  ),
+  recommendation_session_id uuid,
+  feedback text check (feedback is null or feedback in ('Comfortable', 'A little difficult', 'Very difficult', 'Experienced discomfort', 'Slightly difficult', 'Difficult')),
   notes text
 );
+
+alter table public.exercise_sessions
+  add column if not exists outcome_status text not null default 'completed',
+  add column if not exists recorded_at timestamptz,
+  add column if not exists recommendation_session_id uuid,
+  add column if not exists feedback text,
+  add column if not exists notes text;
+
+alter table public.exercise_sessions
+  drop constraint if exists exercise_sessions_feedback_check;
+alter table public.exercise_sessions
+  add constraint exercise_sessions_feedback_check
+  check (
+    feedback is null
+    or feedback in (
+      'Comfortable',
+      'A little difficult',
+      'Very difficult',
+      'Experienced discomfort',
+      'Slightly difficult',
+      'Difficult'
+    )
+  );
+
+update public.exercise_sessions
+set recorded_at = completed_at
+where recorded_at is null;
+
+alter table public.exercise_sessions
+  alter column completed_at drop not null,
+  alter column recorded_at set default now(),
+  alter column recorded_at set not null;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.exercise_sessions'::regclass
+      and conname = 'exercise_sessions_outcome_status_check'
+  ) then
+    alter table public.exercise_sessions
+      add constraint exercise_sessions_outcome_status_check
+      check (outcome_status in ('completed', 'skipped'));
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.exercise_sessions'::regclass
+      and conname = 'exercise_sessions_outcome_completion_check'
+  ) then
+    alter table public.exercise_sessions
+      add constraint exercise_sessions_outcome_completion_check
+      check (
+        (outcome_status = 'completed' and completed_at is not null)
+        or (outcome_status = 'skipped' and completed_at is null)
+      );
+  end if;
+end
+$$;
+
+create unique index if not exists exercise_sessions_recommendation_session_exercise_idx
+  on public.exercise_sessions (recommendation_session_id, exercise_id)
+  where recommendation_session_id is not null;
 
 alter table public.patients enable row level security;
 alter table public.exercises enable row level security;
@@ -186,6 +309,48 @@ drop policy if exists "Patients can update their own patient row" on public.pati
 create policy "Patients can update their own patient row" on public.patients
   for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
 
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'patient-profile-photos',
+  'patient-profile-photos',
+  false,
+  5242880,
+  array['image/jpeg', 'image/png', 'image/webp']::text[]
+)
+on conflict (id) do update
+set name = excluded.name,
+    public = false,
+    file_size_limit = excluded.file_size_limit,
+    allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "Patients can read their own profile photos" on storage.objects;
+create policy "Patients can read their own profile photos" on storage.objects
+  for select to authenticated using (
+    bucket_id = 'patient-profile-photos'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+drop policy if exists "Patients can upload their own profile photos" on storage.objects;
+create policy "Patients can upload their own profile photos" on storage.objects
+  for insert to authenticated with check (
+    bucket_id = 'patient-profile-photos'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+drop policy if exists "Patients can update their own profile photos" on storage.objects;
+create policy "Patients can update their own profile photos" on storage.objects
+  for update to authenticated using (
+    bucket_id = 'patient-profile-photos'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  ) with check (
+    bucket_id = 'patient-profile-photos'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+drop policy if exists "Patients can delete their own profile photos" on storage.objects;
+create policy "Patients can delete their own profile photos" on storage.objects
+  for delete to authenticated using (
+    bucket_id = 'patient-profile-photos'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
 drop policy if exists "Authenticated users can read exercise catalogue" on public.exercises;
 create policy "Authenticated users can read exercise catalogue" on public.exercises
   for select to authenticated using (true);
@@ -199,6 +364,14 @@ drop policy if exists "Patients can create their own assessments" on public.asse
 create policy "Patients can create their own assessments" on public.assessments
   for insert to authenticated with check (
     exists (select 1 from public.patients p where p.id = patient_id and p.user_id = auth.uid())
+  );
+drop policy if exists "Patients can delete their own assessments" on public.assessments;
+create policy "Patients can delete their own assessments" on public.assessments
+  for delete to authenticated using (
+    exists (
+      select 1 from public.patients p
+      where p.id = assessments.patient_id and p.user_id = auth.uid()
+    )
   );
 
 drop policy if exists "Patients can read their own functional assessments" on public.functional_assessments;
@@ -260,6 +433,20 @@ create policy "Patients can create their own exercise sessions" on public.exerci
       )
     )
   );
+drop policy if exists "Patients can delete linked exercise sessions for their assessments" on public.exercise_sessions;
+create policy "Patients can delete linked exercise sessions for their assessments" on public.exercise_sessions
+  for delete to authenticated using (
+    assessment_id is not null
+    and exists (
+      select 1
+      from public.assessments a
+      join public.patients p on p.id = a.patient_id
+      where a.id = exercise_sessions.assessment_id
+        and a.patient_id = exercise_sessions.patient_id
+        and p.user_id = auth.uid()
+    )
+  );
+grant delete on public.assessments, public.exercise_sessions to authenticated;
 
 insert into public.exercises (
   id, name, category, target_area, difficulty, duration, repetitions, instructions, purpose, safety_notes,
@@ -339,6 +526,226 @@ insert into public.exercises (
    array['Standing and balance', 'Walking and gait'], 'review_required', null, 'Aquatic therapy setting; specific equipment and access requirements are not documented.', null, null,
    'Canadian Stroke Best Practice Recommendations, Rehabilitation, Recovery and Community Participation following Stroke, Part Two: Delivery of Stroke Rehabilitation to Optimize Functional Recovery (7th edition, 2025). https://www.strokebestpractices.ca/recommendations/stroke-rehabilitation-delivery')
 on conflict (id) do nothing;
+
+update public.exercises as e
+set demonstration_video_url = videos.video_url
+from (values
+  (1,  'https://www.youtube.com/watch?v=Ow8AQubtCCI'),
+  (2,  'https://www.youtube.com/watch?v=vHMJ0zgrsFU'),
+  (3,  'https://www.youtube.com/watch?v=GEIjSdvDRc4'),
+  (4,  'https://www.youtube.com/watch?v=MW2WG5l-fYE'),
+  (5,  'https://www.youtube.com/watch?v=OOlDL5eUikM'),
+  (6,  'https://www.youtube.com/watch?v=Ubh9yjgBR8s'),
+  (21, 'https://www.youtube.com/watch?v=qhenv9eOxT0'),
+  (8,  'https://www.youtube.com/watch?v=qFr_-1yBsGk'),
+  (9,  'https://www.youtube.com/watch?v=g__BYaS9viw'),
+  (10, 'https://www.youtube.com/watch?v=UkXW1tKJyqc'),
+  (11, 'https://www.youtube.com/watch?v=b9B-TxzmKfQ'),
+  (12, 'https://www.youtube.com/watch?v=wPf0MAG92xE'),
+  (13, 'https://www.youtube.com/watch?v=Tqdd9DB9wcg'),
+  (14, 'https://www.youtube.com/watch?v=Joein0uh-yE'),
+  (15, 'https://www.youtube.com/watch?v=Naqybc5n9N4'),
+  (16, 'https://www.youtube.com/watch?v=sPXXerFPZdg'),
+  (17, 'https://www.youtube.com/watch?v=RvbHBo2lABA'),
+  (18, 'https://www.youtube.com/watch?v=fEG5_3VWFOU'),
+  (19, 'https://www.youtube.com/watch?v=a0ca5WhpLnM'),
+  (20, 'https://www.youtube.com/watch?v=Hq2R4iNQmhs')
+) as videos(exercise_id, video_url)
+where e.id = videos.exercise_id
+  and nullif(btrim(e.demonstration_video_url), '') is null;
+
+create or replace function public.save_recommendation_exercise_outcome(
+  p_patient_id uuid,
+  p_assessment_id uuid,
+  p_exercise_id integer,
+  p_outcome_status text
+)
+returns uuid
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+declare
+  v_exercise_name text;
+  v_eligibility_status text;
+  v_session_id uuid;
+  v_existing_status text;
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication is required to record an exercise outcome.' using errcode = '42501';
+  end if;
+
+  if p_outcome_status is null or p_outcome_status not in ('completed', 'skipped') then
+    raise exception 'Exercise outcome must be completed or skipped.' using errcode = '22023';
+  end if;
+
+  if not exists (
+    select 1 from public.patients p
+    where p.id = p_patient_id and p.user_id = auth.uid()
+  ) then
+    raise exception 'You can only record exercise outcomes for your own patient profile.' using errcode = '42501';
+  end if;
+
+  if not exists (
+    select 1 from public.assessments a
+    where a.id = p_assessment_id and a.patient_id = p_patient_id
+  ) then
+    raise exception 'The assessment does not belong to this patient profile.' using errcode = '42501';
+  end if;
+
+  select e.name, e.eligibility_status
+  into v_exercise_name, v_eligibility_status
+  from public.exercises e
+  where e.id = p_exercise_id;
+
+  if not found or v_eligibility_status <> 'eligible' then
+    raise exception 'This exercise is not marked eligible in the catalogue.' using errcode = '22023';
+  end if;
+
+  select s.id, s.outcome_status
+  into v_session_id, v_existing_status
+  from public.exercise_sessions s
+  where s.patient_id = p_patient_id
+    and s.assessment_id = p_assessment_id
+    and s.exercise_id = p_exercise_id
+  order by s.recorded_at desc
+  limit 1;
+
+  if found then
+    if v_existing_status <> p_outcome_status then
+      raise exception 'This exercise already has a different recorded outcome for this assessment.' using errcode = '23505';
+    end if;
+    return v_session_id;
+  end if;
+
+  insert into public.exercise_sessions (
+    patient_id,
+    assessment_id,
+    exercise_id,
+    exercise_name,
+    completed_at,
+    recorded_at,
+    outcome_status,
+    recommendation_session_id
+  ) values (
+    p_patient_id,
+    p_assessment_id,
+    p_exercise_id,
+    v_exercise_name,
+    case when p_outcome_status = 'completed' then now() else null end,
+    now(),
+    p_outcome_status,
+    p_assessment_id
+  )
+  on conflict (recommendation_session_id, exercise_id)
+    where recommendation_session_id is not null
+    do nothing
+  returning id into v_session_id;
+
+  if v_session_id is null then
+    select s.id, s.outcome_status
+    into v_session_id, v_existing_status
+    from public.exercise_sessions s
+    where s.recommendation_session_id = p_assessment_id
+      and s.exercise_id = p_exercise_id;
+
+    if not found then
+      raise exception 'The exercise outcome could not be saved.' using errcode = 'P0001';
+    end if;
+    if v_existing_status <> p_outcome_status then
+      raise exception 'This exercise already has a different recorded outcome for this assessment.' using errcode = '23505';
+    end if;
+  end if;
+
+  return v_session_id;
+end;
+$$;
+
+revoke all on function public.save_recommendation_exercise_outcome(uuid, uuid, integer, text) from public, anon;
+grant execute on function public.save_recommendation_exercise_outcome(uuid, uuid, integer, text) to authenticated;
+
+create or replace function public.save_exercise_session_feedback(
+  p_exercise_session_id uuid,
+  p_feedback text,
+  p_notes text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication is required to save exercise feedback.' using errcode = '42501';
+  end if;
+
+  if p_feedback is null or p_feedback not in (
+    'Comfortable',
+    'A little difficult',
+    'Very difficult',
+    'Experienced discomfort'
+  ) then
+    raise exception 'Choose one of the available exercise feedback options.' using errcode = '22023';
+  end if;
+
+  if length(coalesce(p_notes, '')) > 2000 then
+    raise exception 'Exercise feedback comments must be 2000 characters or fewer.' using errcode = '22023';
+  end if;
+
+  update public.exercise_sessions s
+  set feedback = p_feedback,
+      notes = nullif(btrim(p_notes), '')
+  where s.id = p_exercise_session_id
+    and s.outcome_status = 'completed'
+    and exists (
+      select 1
+      from public.patients p
+      where p.id = s.patient_id
+        and p.user_id = auth.uid()
+    );
+
+  if not found then
+    raise exception 'Completed exercise session not found for the current user.' using errcode = '42501';
+  end if;
+end;
+$$;
+
+revoke all on function public.save_exercise_session_feedback(uuid, text, text) from public, anon, authenticated;
+grant execute on function public.save_exercise_session_feedback(uuid, text, text) to authenticated;
+
+create or replace function public.delete_assessment_history(p_assessment_id uuid)
+returns void
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication is required to delete assessment history.' using errcode = '42501';
+  end if;
+
+  delete from public.exercise_sessions s
+  using public.assessments a, public.patients p
+  where s.assessment_id = p_assessment_id
+    and a.id = s.assessment_id
+    and a.patient_id = s.patient_id
+    and p.id = a.patient_id
+    and p.user_id = auth.uid();
+
+  delete from public.assessments a
+  using public.patients p
+  where a.id = p_assessment_id
+    and p.id = a.patient_id
+    and p.user_id = auth.uid();
+
+  if not found then
+    raise exception 'Assessment history record not found for the current user.' using errcode = '42501';
+  end if;
+end;
+$$;
+
+revoke all on function public.delete_assessment_history(uuid) from public, anon, authenticated;
+grant execute on function public.delete_assessment_history(uuid) to authenticated;
 
 create or replace function public.save_assessment(assessment jsonb)
 returns void

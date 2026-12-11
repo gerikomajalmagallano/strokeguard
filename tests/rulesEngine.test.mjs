@@ -16,14 +16,30 @@ const [
   { evaluateAssessment },
   { groupRecommendationsByDay },
   { getExerciseDocumentationGaps },
-  { assessmentQuestions },
-  { exercises: localExercises }
+  { assessmentQuestions, exerciseFeedbackOptions },
+  { exercises: localExercises },
+  { calculateAgeFromDateOfBirth, maxProfilePhotoSizeBytes, validateProfilePhoto },
+  {
+    formatElapsedSessionTime,
+    getElapsedSessionSeconds,
+    getOutstandingRecommendations,
+    getRecommendationSessionProgress,
+    getRecommendationSessionState,
+    startRecommendationSession,
+    updateRecommendationSessionState
+  },
+  { getYoutubeEmbedUrl, getYoutubeThumbnailUrl },
+  { getErrorMessage }
 ] = await Promise.all([
   vite.ssrLoadModule('/src/services/rulesEngine.ts'),
   vite.ssrLoadModule('/src/services/recommendationGroups.ts'),
   vite.ssrLoadModule('/src/services/exerciseDocumentation.ts'),
   vite.ssrLoadModule('/src/types/index.ts'),
-  vite.ssrLoadModule('/src/data/exercises.ts')
+  vite.ssrLoadModule('/src/data/exercises.ts'),
+  vite.ssrLoadModule('/src/services/patientProfile.ts'),
+  vite.ssrLoadModule('/src/services/recommendationSession.ts'),
+  vite.ssrLoadModule('/src/services/youtubeEmbed.ts'),
+  vite.ssrLoadModule('/src/services/errorMessage.ts')
 ])
 
 const exerciseMigration = await readFile(
@@ -32,8 +48,24 @@ const exerciseMigration = await readFile(
 )
 const exercisePayload = exerciseMigration.match(/source_rows jsonb := \$exercise_data\$([\s\S]*?)\$exercise_data\$::jsonb/)
 assert.ok(exercisePayload, 'the exercise migration must contain its reviewed source catalogue')
+const youtubeVideoMigration = await readFile(
+  new URL('../docs/migrations/20261211_add_youtube_exercise_demonstrations.sql', import.meta.url),
+  'utf8'
+)
 const circuitEligibilityMigration = await readFile(
   new URL('../docs/migrations/20261128_restrict_circuit_class_eligibility.sql', import.meta.url),
+  'utf8'
+)
+const recommendationOutcomeMigration = await readFile(
+  new URL('../docs/migrations/20261210_recommendation_exercise_outcomes.sql', import.meta.url),
+  'utf8'
+)
+const exerciseFeedbackMigration = await readFile(
+  new URL('../docs/migrations/20261210_exercise_session_feedback.sql', import.meta.url),
+  'utf8'
+)
+const assessmentHistoryDeletionMigration = await readFile(
+  new URL('../docs/migrations/20261210_assessment_history_deletion.sql', import.meta.url),
   'utf8'
 )
 const exercises = JSON.parse(exercisePayload[1]).map(row => ({
@@ -615,4 +647,185 @@ test('all 20 exercise records are checked for documentation gaps independently o
       `Exercise ${result.id} must return a documentation gap report`
     )
   }
+})
+
+test('age is calculated before or on a birthday and rejects invalid or future dates', () => {
+  const today = new Date(2026, 11, 10)
+
+  assert.equal(calculateAgeFromDateOfBirth('2000-12-11', today), 25)
+  assert.equal(calculateAgeFromDateOfBirth('2000-12-10', today), 26)
+  assert.equal(calculateAgeFromDateOfBirth('2026-12-11', today), null)
+  assert.equal(calculateAgeFromDateOfBirth('2000-02-30', today), null)
+})
+
+test('profile photo validation accepts supported image types within the size limit', () => {
+  assert.equal(validateProfilePhoto({ type: 'image/png', size: 1024 }), null)
+  assert.equal(validateProfilePhoto({ type: 'image/webp', size: maxProfilePhotoSizeBytes }), null)
+  assert.match(validateProfilePhoto({ type: 'image/gif', size: 1024 }) ?? '', /JPEG, PNG, or WebP/)
+  assert.match(validateProfilePhoto({ type: 'image/jpeg', size: maxProfilePhotoSizeBytes + 1 }) ?? '', /5 MB/)
+  assert.match(validateProfilePhoto({ type: 'image/jpeg', size: 0 }) ?? '', /empty/)
+})
+
+test('one-at-a-time recommendations only include eligible, unrecorded exercises for this assessment', () => {
+  const recommendations = [
+    { exercise: { id: 1, eligibilityStatus: 'eligible' } },
+    { exercise: { id: 2, eligibilityStatus: 'review_required' } },
+    { exercise: { id: 3, eligibilityStatus: 'eligible' } }
+  ]
+  const sessions = [
+    { assessmentId: 'assessment-a', exerciseId: 1 },
+    { assessmentId: 'assessment-b', exerciseId: 3 }
+  ]
+
+  assert.deepEqual(
+    getOutstandingRecommendations(recommendations, sessions, 'assessment-a').map(item => item.exercise.id),
+    [3]
+  )
+})
+
+test('session progress counts completed exercises only and keeps skipped outcomes separate', () => {
+  const recommendations = [
+    { exercise: { id: 1 } },
+    { exercise: { id: 2 } },
+    { exercise: { id: 3 } }
+  ]
+  const sessions = [
+    { assessmentId: 'assessment-a', exerciseId: 1, outcomeStatus: 'completed' },
+    { assessmentId: 'assessment-a', exerciseId: 2, outcomeStatus: 'skipped' },
+    { assessmentId: 'assessment-b', exerciseId: 3, outcomeStatus: 'completed' }
+  ]
+
+  assert.deepEqual(
+    getRecommendationSessionProgress(recommendations, sessions, 'assessment-a'),
+    { completed: 1, skipped: 1, remaining: 1, total: 3, percentage: 33 }
+  )
+  assert.equal(
+    getRecommendationSessionProgress(recommendations.slice(0, 1), sessions, 'assessment-a').percentage,
+    100
+  )
+  assert.equal(getRecommendationSessionProgress([], sessions, 'assessment-a').percentage, 0)
+  const nearlyCompleteRecommendations = Array.from({ length: 200 }, (_, index) => ({
+    exercise: { id: index + 1 }
+  }))
+  const nearlyCompleteSessions = nearlyCompleteRecommendations.slice(0, 199).map(item => ({
+    assessmentId: 'assessment-a',
+    exerciseId: item.exercise.id,
+    outcomeStatus: 'completed'
+  }))
+  assert.equal(
+    getRecommendationSessionProgress(nearlyCompleteRecommendations, nearlyCompleteSessions, 'assessment-a').percentage,
+    99
+  )
+})
+
+test('session timer and pending feedback state survive reloads and stop at the recorded end time', () => {
+  const values = new Map()
+  const storage = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value)
+  }
+  const startedAt = new Date('2026-12-11T00:00:00.000Z')
+  const started = startRecommendationSession('patient-a', 'assessment-a', startedAt, storage)
+
+  assert.equal(started.startedAt, startedAt.toISOString())
+  assert.equal(
+    getElapsedSessionSeconds(started, new Date('2026-12-11T00:02:05.000Z')),
+    125
+  )
+  assert.equal(formatElapsedSessionTime(125), '02:05')
+  const pending = updateRecommendationSessionState(
+    'patient-a',
+    'assessment-a',
+    { pendingFeedbackSessionId: 'exercise-session-a' },
+    storage
+  )
+  assert.equal(
+    getRecommendationSessionState('patient-a', 'assessment-a', storage).pendingFeedbackSessionId,
+    pending.pendingFeedbackSessionId
+  )
+  const ended = updateRecommendationSessionState(
+    'patient-a',
+    'assessment-a',
+    { endedAt: '2026-12-11T00:02:05.000Z' },
+    storage
+  )
+  assert.equal(getElapsedSessionSeconds(ended, new Date('2026-12-11T00:05:00.000Z')), 125)
+  assert.equal(
+    startRecommendationSession('patient-a', 'assessment-a', new Date('2026-12-12T00:00:00.000Z'), storage).startedAt,
+    startedAt.toISOString()
+  )
+})
+
+test('YouTube demos are assigned to every database exercise without replacing existing videos', () => {
+  const mappings = [...youtubeVideoMigration.matchAll(
+    /\(\s*(\d+),\s*'(https:\/\/www\.youtube\.com\/watch\?v=[A-Za-z0-9_-]{11})'\s*\)/g
+  )].map(([, id, url]) => ({ id: Number(id), url }))
+  const databaseExerciseIds = JSON.parse(exercisePayload[1]).map(row => row.id)
+
+  assert.equal(mappings.length, 20)
+  assert.equal(new Set(mappings.map(item => item.id)).size, 20)
+  assert.deepEqual(mappings.map(item => item.id).sort((a, b) => a - b), databaseExerciseIds.sort((a, b) => a - b))
+  assert.ok(mappings.every(item => item.url.startsWith('https://www.youtube.com/watch?v=') && item.url.length > 40))
+  assert.match(youtubeVideoMigration, /nullif\(btrim\(e\.demonstration_video_url\), ''\) is null/i)
+})
+
+test('YouTube embed URL parsing only permits valid HTTPS YouTube video links', () => {
+  assert.equal(
+    getYoutubeEmbedUrl('https://www.youtube.com/watch?v=KxfFzSOAT7g&feature=share'),
+    'https://www.youtube-nocookie.com/embed/KxfFzSOAT7g'
+  )
+  assert.equal(
+    getYoutubeEmbedUrl('https://youtu.be/KxfFzSOAT7g'),
+    'https://www.youtube-nocookie.com/embed/KxfFzSOAT7g'
+  )
+  assert.equal(
+    getYoutubeThumbnailUrl('https://www.youtube.com/watch?v=KxfFzSOAT7g'),
+    'https://i.ytimg.com/vi/KxfFzSOAT7g/hqdefault.jpg'
+  )
+  assert.equal(getYoutubeEmbedUrl('https://youtube.com.evil.example/watch?v=KxfFzSOAT7g'), null)
+  assert.equal(getYoutubeEmbedUrl('http://www.youtube.com/watch?v=KxfFzSOAT7g'), null)
+  assert.equal(getYoutubeEmbedUrl('https://www.youtube.com/watch?v=invalid'), null)
+  assert.equal(getYoutubeThumbnailUrl('https://youtube.com.evil.example/watch?v=KxfFzSOAT7g'), null)
+})
+
+test('exercise outcome migration keeps skips separate and prevents duplicate session records', () => {
+  assert.ok(recommendationOutcomeMigration.includes("'completed', 'skipped'"))
+  assert.ok(recommendationOutcomeMigration.includes("outcome_status = 'skipped' and completed_at is null"))
+  assert.ok(recommendationOutcomeMigration.includes("case when p_outcome_status = 'completed' then now() else null end"))
+  assert.ok(recommendationOutcomeMigration.includes('exercise_sessions_recommendation_session_exercise_idx'))
+  assert.ok(recommendationOutcomeMigration.includes('save_recommendation_exercise_outcome'))
+})
+
+test('Supabase errors retain their messages and identify missing database updates', () => {
+  assert.equal(getErrorMessage({ message: 'permission denied', code: '42501' }, 'fallback'), 'permission denied')
+  assert.match(
+    getErrorMessage({ message: 'column exercise_sessions.recorded_at does not exist', code: '42703' }, 'fallback'),
+    /Apply the pending SQL migrations.*column exercise_sessions\.recorded_at does not exist/
+  )
+  assert.equal(getErrorMessage({ code: '42501' }, 'fallback'), 'fallback')
+})
+
+test('exercise feedback uses the requested choices and only updates the owner’s completed session', () => {
+  assert.deepEqual(exerciseFeedbackOptions, [
+    'Comfortable',
+    'A little difficult',
+    'Very difficult',
+    'Experienced discomfort'
+  ])
+  assert.match(exerciseFeedbackMigration, /security definer/i)
+  assert.match(exerciseFeedbackMigration, /s\.outcome_status = 'completed'/)
+  assert.match(exerciseFeedbackMigration, /p\.user_id = auth\.uid\(\)/)
+  assert.match(exerciseFeedbackMigration, /save_exercise_session_feedback/)
+  assert.match(exerciseFeedbackMigration, /'Slightly difficult'/)
+  assert.match(exerciseFeedbackMigration, /'Difficult'/)
+})
+
+test('history deletion stays within RLS-owned assessments and their linked exercise sessions', () => {
+  assert.match(assessmentHistoryDeletionMigration, /for delete to authenticated using/i)
+  assert.match(assessmentHistoryDeletionMigration, /security invoker/i)
+  assert.match(assessmentHistoryDeletionMigration, /p\.user_id = auth\.uid\(\)/)
+  assert.match(assessmentHistoryDeletionMigration, /s\.assessment_id = p_assessment_id/)
+  assert.match(assessmentHistoryDeletionMigration, /delete from public\.assessments a/i)
+  assert.match(assessmentHistoryDeletionMigration, /grant delete on public\.assessments, public\.exercise_sessions to authenticated/i)
+  assert.doesNotMatch(assessmentHistoryDeletionMigration, /delete from public\.patients/i)
 })

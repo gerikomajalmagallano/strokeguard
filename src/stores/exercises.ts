@@ -1,12 +1,8 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { fetchExerciseCatalog } from '@/services/exerciseService'
+import { getErrorMessage } from '@/services/errorMessage'
 import type { Exercise } from '@/types'
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return 'The exercise catalogue could not be loaded from Supabase.'
-}
 
 export const useExerciseStore = defineStore('exercises', () => {
   const catalogue = ref<Exercise[]>([])
@@ -28,7 +24,7 @@ export const useExerciseStore = defineStore('exercises', () => {
         return exercises
       })
       .catch(loadError => {
-        error.value = errorMessage(loadError)
+        error.value = getErrorMessage(loadError, 'The exercise catalogue could not be loaded from Supabase.')
         throw loadError
       })
       .finally(() => {

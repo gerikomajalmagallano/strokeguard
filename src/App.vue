@@ -1,13 +1,21 @@
 <template>
   <div class="min-h-screen bg-slate-50 text-slate-900">
     <header v-if="!route.meta.hideHeader" class="border-b border-slate-200 bg-white">
-      <div class="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-4 sm:px-6">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-        <RouterLink to="/dashboard" class="shrink-0 text-xl font-bold text-slate-900">StrokeGuard</RouterLink>
-        <div class="flex flex-wrap items-center gap-3"><button type="button" class="btn-secondary shrink-0" @click="handleLogout">Logout</button></div>
+      <div class="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-4 sm:px-6">
+        <div class="flex items-center justify-between gap-3">
+          <RouterLink to="/dashboard" class="flex shrink-0 items-center gap-2 text-xl font-bold text-slate-900">
+            <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-800 text-white">
+              <UiIcon icon="shield" />
+            </span>
+            StrokeGuard
+          </RouterLink>
+          <button type="button" class="btn-secondary shrink-0" @click="handleLogout">Log out</button>
         </div>
-        <nav class="flex max-w-full items-center gap-1 overflow-x-auto pb-1" aria-label="Patient navigation">
-          <RouterLink v-for="item in nav" :key="item.to" :to="item.to" class="nav-link">{{ item.label }}</RouterLink>
+        <nav class="-mx-1 flex max-w-full items-center gap-1 overflow-x-auto px-1 pb-1 sm:flex-wrap" aria-label="Main navigation">
+          <RouterLink v-for="item in nav" :key="item.to" :to="item.to" class="nav-link">
+            <UiIcon :icon="item.icon" size-class="h-4 w-4 shrink-0" />
+            <span>{{ item.label }}</span>
+          </RouterLink>
         </nav>
         <p v-if="logoutError" role="alert" class="text-sm text-red-700">{{ logoutError }}</p>
       </div>
@@ -25,6 +33,7 @@ import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import UiIcon from '@/components/UiIcon.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -32,12 +41,12 @@ const auth = useAuthStore()
 const store = useAppStore()
 const logoutError = ref('')
 const nav = [
-  { to: '/dashboard', label: 'Dashboard' },
-  { to: '/assessment', label: 'New Assessment' },
-  { to: '/recommendations', label: 'Recommendations' },
-  { to: '/exercises', label: 'Exercises' },
-  { to: '/history', label: 'History' },
-  { to: '/profile', label: 'Patient Information' }
+  { to: '/dashboard', label: 'Dashboard', icon: 'home' as const },
+  { to: '/assessment', label: 'Assessment', icon: 'assessment' as const },
+  { to: '/recommendations', label: 'Recommendations', icon: 'recommendations' as const },
+  { to: '/exercises', label: 'Exercises', icon: 'exercise' as const },
+  { to: '/history', label: 'History', icon: 'history' as const },
+  { to: '/profile', label: 'My profile', icon: 'profile' as const }
 ]
 
 watch(() => auth.profile?.id, () => { void store.refresh() }, { immediate: true })

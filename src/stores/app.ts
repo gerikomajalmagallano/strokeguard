@@ -1,8 +1,9 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { storage } from '@/services/storage'
+import { getErrorMessage } from '@/services/errorMessage'
 import { useAuthStore } from '@/stores/auth'
-import type { AssessmentResult, ExerciseSession } from '@/types'
+import type { AssessmentResult, ExerciseFeedback, ExerciseSession } from '@/types'
 
 export const useAppStore = defineStore('app', () => {
   const auth = useAuthStore()
@@ -33,7 +34,7 @@ export const useAppStore = defineStore('app', () => {
       assessments.value = nextAssessments
       sessions.value = nextSessions
     } catch (error) {
-      loadError.value = error instanceof Error ? error.message : 'Patient records could not be loaded from Supabase.'
+      loadError.value = getErrorMessage(error, 'Patient records could not be loaded from Supabase.')
     }
   }
 
@@ -42,9 +43,44 @@ export const useAppStore = defineStore('app', () => {
     await refresh()
   }
 
+  async function deleteAssessment(assessmentId: string) {
+    await storage.deleteAssessmentHistory(assessmentId)
+    assessments.value = assessments.value.filter(item => item.id !== assessmentId)
+    sessions.value = sessions.value.filter(item => item.assessmentId !== assessmentId)
+  }
+
   async function saveSession(session: ExerciseSession) {
     await storage.saveSession(session)
     await refresh()
+  }
+
+  async function saveRecommendationOutcome(input: {
+    patientId: string
+    assessmentId: string
+    exerciseId: number
+    outcomeStatus: 'completed' | 'skipped'
+  }) {
+    const session = await storage.saveRecommendationOutcome(input)
+    const existingIndex = sessions.value.findIndex(item => item.id === session.id)
+    if (existingIndex < 0) {
+      sessions.value.unshift(session)
+    } else {
+      sessions.value[existingIndex] = session
+    }
+    return session
+  }
+
+  async function saveExerciseFeedback(input: {
+    sessionId: string
+    feedback: ExerciseFeedback
+    notes: string
+  }) {
+    await storage.saveExerciseFeedback(input)
+    const session = sessions.value.find(item => item.id === input.sessionId)
+    if (session) {
+      session.feedback = input.feedback
+      session.notes = input.notes.trim() || undefined
+    }
   }
 
   return {
@@ -55,6 +91,9 @@ export const useAppStore = defineStore('app', () => {
     completedCount,
     refresh,
     saveAssessment,
-    saveSession
+    deleteAssessment,
+    saveSession,
+    saveRecommendationOutcome,
+    saveExerciseFeedback
   }
 })

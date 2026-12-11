@@ -62,6 +62,22 @@ function nullableString(row: ExerciseRow, field: string): string | null {
   return value
 }
 
+function nullableMediaUrl(row: ExerciseRow, field: string): string | null {
+  const value = nullableString(row, field)
+  if (!value) return null
+
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    throw new Error(`Exercise catalogue returned an invalid "${field}" URL.`)
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new Error(`Exercise catalogue returned an unsupported "${field}" URL.`)
+  }
+  return value
+}
+
 function stringArray(row: ExerciseRow, field: string): string[] {
   const value = row[field]
   if (!Array.isArray(value) || !value.every(item => typeof item === 'string')) {
@@ -142,7 +158,9 @@ function parseExercise(row: unknown): Exercise {
     eligibilityRequirements: parseEligibilityRequirements(row.eligibility_requirements),
     literatureReference: nullableString(row, 'literature_reference') ?? undefined,
     sourceUrl: nullableString(row, 'source_url'),
-    strokePhaseApplicability: nullableString(row, 'stroke_phase_applicability')
+    strokePhaseApplicability: nullableString(row, 'stroke_phase_applicability'),
+    demonstrationImageUrl: nullableMediaUrl(row, 'demonstration_image_url'),
+    demonstrationVideoUrl: nullableMediaUrl(row, 'demonstration_video_url')
   }
 }
 

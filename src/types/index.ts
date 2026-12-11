@@ -148,6 +148,8 @@ export interface Exercise {
   literatureReference?: string
   sourceUrl?: string | null
   strokePhaseApplicability?: string | null
+  demonstrationImageUrl?: string | null
+  demonstrationVideoUrl?: string | null
 }
 
 export interface RecommendationMatch {
@@ -204,13 +206,25 @@ export interface AssessmentResult {
   recommendations: Recommendation[]
 }
 
+export type ExerciseOutcomeStatus = 'completed' | 'skipped'
+export const exerciseFeedbackOptions = [
+  'Comfortable',
+  'A little difficult',
+  'Very difficult',
+  'Experienced discomfort'
+] as const
+export type ExerciseFeedback = typeof exerciseFeedbackOptions[number] | 'Slightly difficult' | 'Difficult'
+
 export interface ExerciseSession {
   id: string
   patientId: string
   assessmentId: string
   exerciseId: number
   exerciseName: string
-  completedAt: string
-  feedback?: 'Comfortable' | 'Slightly difficult' | 'Difficult'
+  completedAt: string | null
+  recordedAt?: string
+  outcomeStatus?: ExerciseOutcomeStatus
+  recommendationSessionId?: string | null
+  feedback?: ExerciseFeedback
   notes?: string
 }

@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { storage } from '@/services/storage'
 import { supabase, supabaseConfigured } from '@/services/supabase'
-import type { UserProfile } from '@/types/auth'
+import type { PatientProfileUpdate, UserProfile } from '@/types/auth'
 
 function getErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof Error) return error.message
@@ -114,12 +114,20 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function updatePatientInfo(patient: { fullName: string; age: number; sex: string }) {
+  async function updatePatientInfo(patient: PatientProfileUpdate) {
     const current = profile.value
     if (!current) return null
     const merged = await storage.updatePatientInfo(current, patient)
     hydrateProfile(merged)
     return merged
+  }
+
+  async function updatePatientPhoto(photo: File | null) {
+    const current = profile.value
+    if (!current) throw new Error('Your patient profile is unavailable. Sign in again and retry.')
+    const result = await storage.updatePatientPhoto(current, photo)
+    hydrateProfile(result.profile)
+    return result
   }
 
   return {
@@ -131,6 +139,7 @@ export const useAuthStore = defineStore('auth', () => {
     signIn,
     signUp,
     signOut,
-    updatePatientInfo
+    updatePatientInfo,
+    updatePatientPhoto
   }
 })
