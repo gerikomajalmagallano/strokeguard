@@ -16,7 +16,7 @@
 
 <script setup lang="ts">
 withDefaults(defineProps<{
-  icon: 'shield' | 'home' | 'assessment' | 'recommendations' | 'exercise' | 'history' | 'profile' | 'calendar' | 'check' | 'arrow'
+  icon: 'shield' | 'home' | 'assessment' | 'recommendations' | 'exercise' | 'history' | 'profile' | 'calendar' | 'check' | 'arrow' | 'leg' | 'standing' | 'walking' | 'transfer'
   sizeClass?: string
 }>(), {
   sizeClass: 'h-5 w-5'
@@ -32,6 +32,10 @@ const iconPaths = {
   profile: ['M20 21a8 8 0 0 0-16 0', 'M12 13a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z'],
   calendar: ['M8 3v4', 'M16 3v4', 'M4 9h16', 'M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1Z', 'M8 13h3', 'M8 17h3'],
   check: ['m5 12 4 4L19 6'],
-  arrow: ['M5 12h14', 'm13 6 6 6-6 6']
+  arrow: ['M5 12h14', 'm13 6 6 6-6 6'],
+  leg: ['M9 3v7l3 3-2 8', 'M15 3v7l-3 3 2 8'],
+  standing: ['M12 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z', 'M12 7v7', 'm12 9-4 3', 'm12 9 4 3', 'm12 14-3 7', 'm12 14 3 7'],
+  walking: ['M15 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z', 'm14 7-3 5 4 2 3-3', 'm11 12-4 2-2 5', 'm15 14-1 7', 'm14 8 4 2'],
+  transfer: ['M5 4v9h10', 'M5 13v7', 'M15 13v4h4', 'M13 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z', 'm13 7-2 4 4 2']
 } as const
 </script>
